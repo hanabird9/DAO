@@ -1,161 +1,125 @@
 /* ==========================================================================
-   DAORAE KOREAN BBQ - BUKIT INDAH OUTLET
+   DAORAE KOREAN BBQ - BUKIT INDAH OUTLET (Version 1.0 Classic)
    Interactive Frontend Logic
    ========================================================================== */
 
-// Configurable WhatsApp booking number (Daorae Bukit Indah Landline/Mobile)
-// Format: Country Code (60 for Malaysia) followed by phone number, no spaces or special characters.
-const WHATSAPP_PHONE_NUMBER = "60126398303"; 
+document.addEventListener("DOMContentLoaded", () => {
+    const Core = window.DaoraeCore;
+    const supabaseClient = Core.initSupabaseClient();
 
-// Initialize Supabase Client if config is available
-let supabaseClient = null;
-if (typeof SUPABASE_URL !== 'undefined' && SUPABASE_URL !== "" && typeof window.supabase !== 'undefined') {
-    supabaseClient = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-    initSupabaseKeepAlive(supabaseClient);
-} else {
-    console.warn("Supabase SDK is not loaded or config is empty. Falling back to local storage mode.");
-}
-
-// Keep-Alive to prevent Supabase Free tier from auto-pausing due to inactivity
-function initSupabaseKeepAlive(client, intervalMinutes = 15) {
-    if (!client) return;
-    
-    async function pingDatabase() {
-        try {
-            const { error } = await client
-                .from('gallery')
-                .select('id', { count: 'exact', head: true })
-                .limit(1);
-
-            if (error && typeof SUPABASE_URL !== 'undefined') {
-                fetch(`${SUPABASE_URL}/rest/v1/`, {
-                    headers: {
-                        'apikey': SUPABASE_ANON_KEY,
-                        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
-                    }
-                }).catch(() => {});
+    // Sync active version in background (in case admin changed it remotely via Supabase)
+    const urlParams = new URLSearchParams(window.location.search);
+    if (urlParams.get("preview") !== "1" && urlParams.get("version") !== "1.0") {
+        Core.getActiveVersion(supabaseClient).then(({ version }) => {
+            if (version === "1.2") {
+                window.location.replace("index.html" + window.location.hash);
             }
-            console.debug("[Supabase Keep-Alive] Ping sent at", new Date().toLocaleTimeString());
-        } catch (err) {
-            console.debug("[Supabase Keep-Alive] Ping note:", err.message);
-        }
+        });
     }
 
-    // Ping immediately and then every intervalMinutes
-    pingDatabase();
-    setInterval(pingDatabase, intervalMinutes * 60 * 1000);
-}
-
-// Global fallback handler has been removed as all menu images are now locally downloaded and verified.
-
-
-// Trilingual Menu Data from daorae.net (verified with correct images and prices)
-
-
-
-// Document Elements
-document.addEventListener("DOMContentLoaded", () => {
-    // 1. Navigation Sticky & Active Link logic
+    // 1. Navigation Sticky & Active Link logic (rAF throttled to avoid layout thrashing)
     const header = document.querySelector(".header");
-    const sections = document.querySelectorAll("section[id]");
-    const navLinks = document.querySelectorAll(".nav-link");
-    
-    window.addEventListener("scroll", () => {
-        // Sticky Header Change
-        if (window.scrollY > 50) {
-            header.classList.add("scrolled");
-        } else {
-            header.classList.remove("scrolled");
+    const sections = Array.from(document.querySelectorAll("section[id]"));
+    const navLinks = Array.from(document.querySelectorAll(".nav-link"));
+    let scrollTicking = false;
+
+    function updateScrollState() {
+        scrollTicking = false;
+        const scrollY = window.scrollY;
+        if (header) {
+            header.classList.toggle("scrolled", scrollY > 50);
         }
-        
-        // Active Link Highlight
+
         let currentSection = "";
-        sections.forEach(section => {
+        for (const section of sections) {
             const sectionTop = section.offsetTop - 100;
-            const sectionHeight = section.offsetHeight;
-            if (window.scrollY >= sectionTop && window.scrollY < sectionTop + sectionHeight) {
-                currentSection = section.getAttribute("id");
+            if (scrollY >= sectionTop && scrollY < sectionTop + section.offsetHeight) {
+                currentSection = section.getAttribute("id") || "";
+                break;
             }
-        });
-        
+        }
+
         navLinks.forEach(link => {
-            link.classList.remove("active");
-            if (link.getAttribute("href") === `#${currentSection}`) {
-                link.classList.add("active");
-            }
+            link.classList.toggle("active", link.getAttribute("href") === `#${currentSection}`);
         });
-    });
+    }
+
+    window.addEventListener("scroll", () => {
+        if (!scrollTicking) {
+            window.requestAnimationFrame(updateScrollState);
+            scrollTicking = true;
+        }
+    }, { passive: true });
 
     // 2. Mobile Menu Toggle
     const menuToggleBtn = document.querySelector(".menu-toggle");
     const navMenu = document.querySelector(".nav-menu");
-    
+
     if (menuToggleBtn && navMenu) {
         menuToggleBtn.addEventListener("click", () => {
             navMenu.classList.toggle("active");
             const isOpen = navMenu.classList.contains("active");
-            menuToggleBtn.innerHTML = isOpen 
-                ? '<i data-lucide="x"></i>' 
-                : '<i data-lucide="menu"></i>';
-            lucide.createIcons();
+            menuToggleBtn.innerHTML = isOpen ? '<i data-lucide="x"></i>' : '<i data-lucide="menu"></i>';
+            Core.refreshIcons();
         });
-        
-        // Close menu on link click
+
         navLinks.forEach(link => {
             link.addEventListener("click", () => {
                 navMenu.classList.remove("active");
                 menuToggleBtn.innerHTML = '<i data-lucide="menu"></i>';
-                lucide.createIcons();
+                Core.refreshIcons();
             });
         });
     }
 
-    // 3. Render Menu items dynamically
+    // 3. Render Menu items dynamically (with Map lookup for O(1) modal open)
     const menuGrid = document.querySelector(".menu-grid");
     const loadMoreBtnContainer = document.getElementById("menuLoadMoreContainer");
     const loadMoreBtn = document.getElementById("loadMoreMenuBtn");
-    
+    const allMenuItems = typeof MENU_ITEMS !== "undefined" ? MENU_ITEMS : [];
+    const menuById = new Map(allMenuItems.map(item => [item.id, item]));
+
     let currentFilteredItems = [];
     let renderedItemsCount = 0;
     const ITEMS_PER_PAGE = 12;
-    
+
     function renderMenu(items, append = false) {
         if (!menuGrid) return;
         if (!append) {
             menuGrid.innerHTML = "";
         }
-        
+
+        const fragment = document.createDocumentFragment();
         items.forEach(item => {
-            // Generate spicy pepper icons
             let spicyHtml = "";
             if (item.spicy > 0) {
                 spicyHtml = '<div class="menu-spicy">';
                 for (let i = 0; i < item.spicy; i++) {
                     spicyHtml += '<i data-lucide="flame" style="width:14px; height:14px;"></i>';
                 }
-                spicyHtml += '</div>';
+                spicyHtml += "</div>";
             }
-            
+
             const card = document.createElement("div");
             card.className = "menu-card reveal";
             card.setAttribute("data-id", item.id);
-            card.style.cursor = "pointer"; // Indicating clickable card
+            card.style.cursor = "pointer";
             card.innerHTML = `
                 <div class="menu-card-img-wrapper" style="aspect-ratio: 3/2; overflow: hidden; background-color: var(--color-bg-deep);">
-                    <img src="${item.image}" alt="${item.nameEn}" loading="lazy" width="300" height="200" style="width: 100%; height: 100%; object-fit: cover;">
-                    ${item.badge ? `<span class="menu-card-badge">${item.badge}</span>` : ''}
+                    <img src="${Core.escapeHtml(item.image)}" alt="${Core.escapeHtml(item.nameEn)}" loading="lazy" width="300" height="200" style="width: 100%; height: 100%; object-fit: cover;">
+                    ${item.badge ? `<span class="menu-card-badge">${Core.escapeHtml(item.badge)}</span>` : ""}
                 </div>
                 <div class="menu-card-content">
                     <div class="menu-card-title-row">
                         <div class="menu-titles">
-                          <span class="menu-title-ko">${item.nameKo}</span>
-                          <h3 class="menu-title-en">${item.nameEn}</h3>
-                          <span class="menu-title-zh">${item.nameZh}</span>
+                          <span class="menu-title-ko">${Core.escapeHtml(item.nameKo)}</span>
+                          <h3 class="menu-title-en">${Core.escapeHtml(item.nameEn)}</h3>
+                          <span class="menu-title-zh">${Core.escapeHtml(item.nameZh)}</span>
                         </div>
-                        <span class="menu-price">${item.price}</span>
+                        <span class="menu-price">${Core.escapeHtml(item.price)}</span>
                     </div>
                     <p class="menu-desc" style="display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; text-overflow: ellipsis; font-size: 0.82rem; line-height: 1.4; height: 2.8em; margin-bottom: 15px; color: var(--color-text-standard);">
-                        ${item.descEn}
+                        ${Core.escapeHtml(item.descEn)}
                     </p>
                     <div class="menu-card-footer">
                         <div class="menu-view-details" style="font-size: 0.8rem; font-weight: 600; color: var(--color-gold); display: flex; align-items: center; gap: 4px;">
@@ -166,204 +130,78 @@ document.addEventListener("DOMContentLoaded", () => {
                     </div>
                 </div>
             `;
-            menuGrid.appendChild(card);
+            fragment.appendChild(card);
         });
-        
-        // Refresh icons and add active class to visible cards for smooth presentation
-        lucide.createIcons();
-        setTimeout(() => {
+
+        menuGrid.appendChild(fragment);
+        Core.refreshIcons();
+
+        requestAnimationFrame(() => {
             const cards = menuGrid.querySelectorAll(".menu-card:not(.active)");
             cards.forEach(card => card.classList.add("active"));
-        }, 50);
-    }
-    
-    // Helper to get unique items for 'All' view to avoid duplicate listings
-    function getUniqueItems(items) {
-        const unique = [];
-        const seen = new Set();
-        items.forEach(item => {
-            // Exclude beverages from the 'All' view to keep it completely hidden
-            if (item.category === "beverage") return;
-            
-            // Match unique items by English name to remove cross-category copies
-            const compareName = item.nameEn.trim().toLowerCase();
-            if (!seen.has(compareName)) {
-                seen.add(compareName);
-                unique.push(item);
-            }
         });
-        return unique;
     }
-    
-    // Helper to load a chunk of menu items
+
     function loadMenuChunk(init = false) {
         if (init) {
             renderedItemsCount = 0;
         }
-        
         const nextChunk = currentFilteredItems.slice(renderedItemsCount, renderedItemsCount + ITEMS_PER_PAGE);
         renderMenu(nextChunk, !init);
         renderedItemsCount += nextChunk.length;
-        
-        // Show/hide load more button
+
         if (loadMoreBtnContainer) {
-            if (renderedItemsCount < currentFilteredItems.length) {
-                loadMoreBtnContainer.style.display = "block";
-            } else {
-                loadMoreBtnContainer.style.display = "none";
-            }
+            loadMoreBtnContainer.style.display = renderedItemsCount < currentFilteredItems.length ? "block" : "none";
         }
     }
-    
-    // Initial menu rendering setup
-    currentFilteredItems = getUniqueItems(MENU_ITEMS);
+
+    currentFilteredItems = Core.getUniqueMenuItems(allMenuItems);
     loadMenuChunk(true);
 
     if (loadMoreBtn) {
-        loadMoreBtn.addEventListener("click", () => {
-            loadMenuChunk(false);
-        });
+        loadMoreBtn.addEventListener("click", () => loadMenuChunk(false));
     }
 
     // 4. Menu Filtering Logic
     const filterButtons = document.querySelectorAll(".filter-btn");
-    
     filterButtons.forEach(btn => {
         btn.addEventListener("click", () => {
             filterButtons.forEach(b => b.classList.remove("active"));
             btn.classList.add("active");
-            
+
             const category = btn.getAttribute("data-filter");
-            
-            // Apply fade-out animation first
-            if (menuGrid) {
-                const cards = menuGrid.querySelectorAll(".menu-card");
-                cards.forEach(card => {
-                    card.style.opacity = "0";
-                    card.style.transform = "translateY(20px)";
-                });
-                
-                setTimeout(() => {
-                    if (category === "all") {
-                        currentFilteredItems = getUniqueItems(MENU_ITEMS);
-                    } else {
-                        currentFilteredItems = MENU_ITEMS.filter(item => item.category === category);
-                    }
-                    loadMenuChunk(true);
-                }, 300);
-            }
+            if (!menuGrid) return;
+
+            const cards = menuGrid.querySelectorAll(".menu-card");
+            cards.forEach(card => {
+                card.style.opacity = "0";
+                card.style.transform = "translateY(20px)";
+            });
+
+            setTimeout(() => {
+                currentFilteredItems =
+                    category === "all"
+                        ? Core.getUniqueMenuItems(allMenuItems)
+                        : allMenuItems.filter(item => item.category === category);
+                loadMenuChunk(true);
+            }, 250);
         });
     });
 
-    // 5. Reservation Form Submission (Saves to localStorage and redirects to WhatsApp)
+    // 5. Reservation Form Submission & Dynamic Time Slots
     const resForm = document.getElementById("whatsappReservationForm");
-    if (resForm) {
-        resForm.addEventListener("submit", async (e) => {
-            e.preventDefault();
-            
-            const nameInput = document.getElementById("res-name");
-            const phoneInput = document.getElementById("res-phone");
-            const dateInput = document.getElementById("res-date");
-            const timeInput = document.getElementById("res-time");
-            const paxInput = document.getElementById("res-pax");
-            const remarksInput = document.getElementById("res-remarks");
-            
-            const name = nameInput ? nameInput.value.trim() : "";
-            const phone = phoneInput ? phoneInput.value.trim() : "";
-            const date = dateInput ? dateInput.value : "";
-            const time = timeInput ? timeInput.value : "";
-            const pax = paxInput ? paxInput.value : "";
-            const remarks = remarksInput ? remarksInput.value.trim() : "";
-            
-            if (!name || !phone || !date || !time || !pax) {
-                alert("Please fill in all required fields (Name, Phone, Date, Time, and Guests Count).");
-                return;
-            }
-            
-            // 1. Save Reservation locally/cloud for Admin Panel
-            const newReservation = {
-                id: "res-" + Date.now(),
-                name: name,
-                phone: phone,
-                date: date,
-                time: time,
-                pax: pax,
-                remarks: remarks,
-                status: "Pending", // Statuses: Pending, Confirmed, Cancelled
-                createdAt: new Date().toISOString()
-            };
-            
-            if (supabaseClient) {
-                try {
-                    const { error } = await supabaseClient
-                        .from('reservations')
-                        .insert([newReservation]);
-                    if (error) throw error;
-                } catch (err) {
-                    console.error("Supabase Save Error, falling back to localStorage:", err);
-                    saveToLocalStorage(newReservation);
-                }
-            } else {
-                saveToLocalStorage(newReservation);
-            }
-
-            function saveToLocalStorage(resObj) {
-                let reservations = JSON.parse(localStorage.getItem("daorae_reservations")) || [];
-                reservations.push(resObj);
-                localStorage.setItem("daorae_reservations", JSON.stringify(reservations));
-            }
-            
-            // 2. Format WhatsApp Message with correct Unicode emojis (proper UTF-8 encoding)
-            let message = `Hello Daorae Korean BBQ Bukit Indah! 👋\n\n`;
-            message += `I would like to make a table reservation:\n`;
-            message += `👤 Name: ${name}\n`;
-            message += `📞 Phone: ${phone}\n`;
-            message += `📅 Date: ${date}\n`;
-            message += `⏰ Time: ${time}\n`;
-            message += `👥 Guests: ${pax} pax\n`;
-            
-            if (remarks) {
-                message += `💬 Special Requests: ${remarks}\n`;
-            }
-            
-            message += `\nThank you! Please confirm if a table is available.`;
-            
-            const encodedMessage = encodeURIComponent(message);
-            const whatsappUrl = `https://api.whatsapp.com/send?phone=${WHATSAPP_PHONE_NUMBER}&text=${encodedMessage}`;
-            
-            // Open in new tab and alert user
-            window.open(whatsappUrl, "_blank");
-            alert("Your reservation has been recorded locally. We are opening WhatsApp to contact our staff!");
-            
-            // Clear form
-            resForm.reset();
-            
-            // Reset time slots since form is reset
-            if (timeSelect) {
-                timeSelect.innerHTML = '<option value="" disabled selected>Select Time Slot</option>';
-            }
-        });
-    }
-
-    // Dynamic Time Slot Selection based on date & holiday status
     const dateInput = document.getElementById("res-date");
     const holidayCheckbox = document.getElementById("res-holiday");
     const timeSelect = document.getElementById("res-time");
 
     function updateTimeOptions() {
-        if (!dateInput || !timeSelect) return;
-        
-        const dateValue = dateInput.value;
-        if (!dateValue) return;
+        if (!dateInput || !timeSelect || !dateInput.value) return;
 
-        const selectedDate = new Date(dateValue);
-        const dayOfWeek = selectedDate.getDay(); // 0 is Sunday, 6 is Saturday
-        const isWeekend = (dayOfWeek === 0 || dayOfWeek === 6);
         const isHoliday = holidayCheckbox ? holidayCheckbox.checked : false;
-        
+        const groups = Core.getTimeSlotsForDate(dateInput.value, isHoliday);
         const currentValue = timeSelect.value;
+
         timeSelect.innerHTML = "";
-        
         const defaultOpt = document.createElement("option");
         defaultOpt.value = "";
         defaultOpt.disabled = true;
@@ -371,167 +209,111 @@ document.addEventListener("DOMContentLoaded", () => {
         defaultOpt.textContent = "Select Time Slot";
         timeSelect.appendChild(defaultOpt);
 
-        if (isWeekend || isHoliday) {
-            // Weekend/Holiday continuous hours: 11:30 AM - 10:00 PM (no break)
-            const group = document.createElement("optgroup");
-            group.label = "Continuous Business Hours (No Break)";
-            
-            const times = [
-                "11:30 AM", "12:00 PM", "12:30 PM", "01:00 PM", "01:30 PM", "02:00 PM",
-                "02:30 PM", "03:00 PM", "03:30 PM", "04:00 PM", "04:30 PM", "05:00 PM",
-                "05:30 PM", "06:00 PM", "06:30 PM", "07:00 PM", "07:30 PM", "08:00 PM",
-                "08:30 PM", "09:00 PM", "09:30 PM", "10:00 PM"
-            ];
-            
-            times.forEach(t => {
+        groups.forEach(g => {
+            const groupEl = document.createElement("optgroup");
+            groupEl.label = g.label;
+            g.times.forEach(t => {
                 const opt = document.createElement("option");
                 opt.value = t;
                 opt.textContent = t;
                 if (t === currentValue) opt.selected = true;
-                group.appendChild(opt);
+                groupEl.appendChild(opt);
             });
-            timeSelect.appendChild(group);
-        } else {
-            // Weekday split: Lunch and Dinner
-            const lunchGroup = document.createElement("optgroup");
-            lunchGroup.label = "Lunch Hours";
-            const lunchTimes = ["11:30 AM", "12:00 PM", "12:30 PM", "01:00 PM", "01:30 PM", "02:00 PM"];
-            lunchTimes.forEach(t => {
-                const opt = document.createElement("option");
-                opt.value = t;
-                opt.textContent = t;
-                if (t === currentValue) opt.selected = true;
-                lunchGroup.appendChild(opt);
-            });
-            timeSelect.appendChild(lunchGroup);
-
-            const dinnerGroup = document.createElement("optgroup");
-            dinnerGroup.label = "Dinner Hours";
-            const dinnerTimes = [
-                "05:30 PM", "06:00 PM", "06:30 PM", "07:00 PM",
-                "07:30 PM", "08:00 PM", "08:30 PM", "09:00 PM",
-                "09:30 PM", "10:00 PM"
-            ];
-            dinnerTimes.forEach(t => {
-                const opt = document.createElement("option");
-                opt.value = t;
-                opt.textContent = t;
-                if (t === currentValue) opt.selected = true;
-                dinnerGroup.appendChild(opt);
-            });
-            timeSelect.appendChild(dinnerGroup);
-        }
+            timeSelect.appendChild(groupEl);
+        });
     }
 
     if (dateInput && timeSelect) {
-        // Set minimum date to today
-        const todayStr = new Date().toISOString().split("T")[0];
-        dateInput.min = todayStr;
-
+        dateInput.min = Core.getLocalTodayString();
         dateInput.addEventListener("change", updateTimeOptions);
         if (holidayCheckbox) {
             holidayCheckbox.addEventListener("change", updateTimeOptions);
         }
     }
 
-    // 6. Dynamic Gallery Logic
-    const DEFAULT_GALLERY = [
-        {
-            src: "assets/menu/wang_galbi.jpg",
-            category: "Beef BBQ",
-            title: "Charcoal Sizzled Wang Galbi"
-        },
-        {
-            src: "assets/menu/samgyeopsal.jpg",
-            category: "Pork BBQ",
-            title: "Pristine Samgyeopsal"
-        },
-        {
-            src: "assets/menu/sundubu_jjigae.jpg",
-            category: "Korean Stews",
-            title: "Fiery Sundubu Jjigae"
-        },
-        {
-            src: "assets/interior.jpg",
-            category: "Interior",
-            title: "Warm Dining Ambience"
-        }
-    ];
+    if (resForm) {
+        resForm.addEventListener("submit", async (e) => {
+            e.preventDefault();
 
+            const name = (document.getElementById("res-name")?.value || "").trim();
+            const phone = (document.getElementById("res-phone")?.value || "").trim();
+            const date = document.getElementById("res-date")?.value || "";
+            const time = document.getElementById("res-time")?.value || "";
+            const pax = document.getElementById("res-pax")?.value || "";
+            const remarks = (document.getElementById("res-remarks")?.value || "").trim();
+
+            if (!name || !phone || !date || !time || !pax) {
+                alert("Please fill in all required fields (Name, Phone, Date, Time, and Guests Count).");
+                return;
+            }
+
+            const newReservation = {
+                id: "res-" + Date.now(),
+                name,
+                phone,
+                date,
+                time,
+                pax,
+                remarks,
+                status: "Pending",
+                createdAt: new Date().toISOString()
+            };
+
+            await Core.saveReservation(supabaseClient, newReservation);
+
+            const whatsappUrl = Core.buildWhatsAppReservationUrl(newReservation);
+            window.open(whatsappUrl, "_blank", "noopener,noreferrer");
+            alert("Your reservation has been submitted! We are opening WhatsApp to confirm with our staff.");
+
+            resForm.reset();
+            if (timeSelect) {
+                timeSelect.innerHTML = '<option value="" disabled selected>Select Time Slot</option>';
+            }
+        });
+    }
+
+    // 6. Dynamic Gallery Logic
     async function initGallery() {
         const galleryGrid = document.getElementById("gallery-grid");
         if (!galleryGrid) return;
-        
-        let gallery = [];
-        
-        if (supabaseClient) {
-            try {
-                // Fetch from Supabase
-                const { data, error } = await supabaseClient
-                    .from('gallery')
-                    .select('*')
-                    .order('id', { ascending: true });
-                
-                if (error) throw error;
-                
-                if (data && data.length > 0) {
-                    gallery = data;
-                } else {
-                    // Seed Supabase with DEFAULT_GALLERY
-                    for (const item of DEFAULT_GALLERY) {
-                        await supabaseClient.from('gallery').insert([{
-                            src: item.src,
-                            category: item.category,
-                            title: item.title
-                        }]);
-                    }
-                    gallery = DEFAULT_GALLERY;
-                }
-            } catch (err) {
-                console.error("Supabase Gallery fetch failed, using fallback:", err);
-                gallery = JSON.parse(localStorage.getItem("daorae_gallery")) || DEFAULT_GALLERY;
-            }
-        } else {
-            gallery = JSON.parse(localStorage.getItem("daorae_gallery"));
-            if (!gallery || gallery.length === 0) {
-                gallery = DEFAULT_GALLERY;
-                localStorage.setItem("daorae_gallery", JSON.stringify(gallery));
-            }
-        }
-        
+
+        const gallery = await Core.getGalleryItems(supabaseClient, true);
         galleryGrid.innerHTML = "";
+        const fragment = document.createDocumentFragment();
+
         gallery.forEach(item => {
+            const safeSrc = Core.sanitizeImageUrl(item.src);
+            if (!safeSrc) return;
             const itemDiv = document.createElement("div");
             itemDiv.className = "gallery-item";
             itemDiv.innerHTML = `
-                <img src="${item.src}" alt="${item.title}" loading="lazy">
+                <img src="${Core.escapeHtml(safeSrc)}" alt="${Core.escapeHtml(item.title)}" loading="lazy">
                 <div class="gallery-overlay">
-                    <span class="gallery-category">${item.category}</span>
-                    <h4 class="gallery-title">${item.title}</h4>
+                    <span class="gallery-category">${Core.escapeHtml(item.category)}</span>
+                    <h4 class="gallery-title">${Core.escapeHtml(item.title)}</h4>
                 </div>
             `;
-            galleryGrid.appendChild(itemDiv);
+            fragment.appendChild(itemDiv);
         });
+        galleryGrid.appendChild(fragment);
     }
-    
-    // Initialize dynamic gallery
+
     initGallery();
 
-    // 7. Scroll Reveal Animation Logic (Intersection Observer)
+    // 7. Scroll Reveal Animation Logic
     const revealElements = document.querySelectorAll(".reveal");
-    
     if ("IntersectionObserver" in window) {
-        const observer = new IntersectionObserver((entries) => {
+        const observer = new IntersectionObserver((entries, obs) => {
             entries.forEach(entry => {
                 if (entry.isIntersecting) {
                     entry.target.classList.add("active");
+                    obs.unobserve(entry.target);
                 }
             });
         }, {
             threshold: 0.1,
             rootMargin: "0px 0px -50px 0px"
         });
-        
         revealElements.forEach(el => observer.observe(el));
     } else {
         revealElements.forEach(el => el.classList.add("active"));
@@ -541,141 +323,103 @@ document.addEventListener("DOMContentLoaded", () => {
     const modal = document.getElementById("menuDetailModal");
     const closeBtn = document.getElementById("closeMenuModalBtn");
     const modalOverlay = modal ? modal.querySelector(".menu-modal-overlay") : null;
-    
+
     function openMenuModal(item) {
         if (!modal) return;
-        
         const modalImg = document.getElementById("modalMenuImg");
         if (modalImg) {
             modalImg.src = item.image;
             modalImg.alt = item.nameEn;
         }
-        
-        const textKo = document.getElementById("modalMenuNameKo");
-        const textEn = document.getElementById("modalMenuNameEn");
-        const textZh = document.getElementById("modalMenuNameZh");
-        const priceText = document.getElementById("modalMenuPrice");
-        
-        if (textKo) textKo.textContent = item.nameKo;
-        if (textEn) textEn.textContent = item.nameEn;
-        if (textZh) textZh.textContent = item.nameZh;
-        if (priceText) priceText.textContent = item.price;
-        
-        const descKo = document.getElementById("modalMenuDescKo");
-        const descEn = document.getElementById("modalMenuDescEn");
-        const descZh = document.getElementById("modalMenuDescZh");
-        
-        if (descKo) descKo.textContent = item.descKo || "설명이 존재하지 않습니다.";
-        if (descEn) descEn.textContent = item.descEn || "No explanation available.";
-        if (descZh) descZh.textContent = item.descZh || "暂无介绍。";
-        
+
+        const setText = (id, val) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = val;
+        };
+
+        setText("modalMenuNameKo", item.nameKo);
+        setText("modalMenuNameEn", item.nameEn);
+        setText("modalMenuNameZh", item.nameZh);
+        setText("modalMenuPrice", item.price);
+        setText("modalMenuDescKo", item.descKo || "설명이 존재하지 않습니다.");
+        setText("modalMenuDescEn", item.descEn || "No explanation available.");
+        setText("modalMenuDescZh", item.descZh || "暂无介绍。");
+
         modal.classList.add("active");
-        document.body.style.overflow = "hidden"; // Prevent scrolling behind modal
+        document.body.style.overflow = "hidden";
     }
-    
+
     function closeMenuModal() {
         if (!modal) return;
         modal.classList.remove("active");
-        document.body.style.overflow = ""; // Re-enable scroll
+        document.body.style.overflow = "";
     }
-    
-    // Bind click events on menuGrid utilizing Event Delegation
+
     if (menuGrid) {
         menuGrid.addEventListener("click", (e) => {
             const card = e.target.closest(".menu-card");
             if (!card) return;
-            
-            const itemId = card.getAttribute("data-id");
-            if (typeof MENU_ITEMS !== "undefined") {
-                const item = MENU_ITEMS.find(i => i.id === itemId);
-                if (item) {
-                    openMenuModal(item);
-                }
-            }
+            const item = menuById.get(card.getAttribute("data-id"));
+            if (item) openMenuModal(item);
         });
     }
-    
-    if (closeBtn) {
-        closeBtn.addEventListener("click", closeMenuModal);
-    }
-    if (modalOverlay) {
-        modalOverlay.addEventListener("click", closeMenuModal);
-    }
-    
+
+    if (closeBtn) closeBtn.addEventListener("click", closeMenuModal);
+    if (modalOverlay) modalOverlay.addEventListener("click", closeMenuModal);
     window.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") {
-            closeMenuModal();
-        }
+        if (e.key === "Escape") closeMenuModal();
     });
 
-    // 6. Fetch and Render Instagram Feed
+    // 9. Fetch and Render Instagram Feed
     const instagramGrid = document.getElementById("instagram-grid");
-    
+
     async function loadInstagramFeed() {
         if (!instagramGrid) return;
-        
         try {
-            const response = await fetch("data/instagram_posts.json?v=" + new Date().getTime());
-            if (!response.ok) {
-                throw new Error("Failed to load instagram posts");
-            }
-            
-            const posts = await response.json();
+            const posts = await Core.fetchInstagramPosts();
             if (!posts || posts.length === 0) {
                 instagramGrid.innerHTML = '<div class="instagram-placeholder">Follow us @daorae_jb on Instagram to see our posts!</div>';
                 return;
             }
-            
+
             instagramGrid.innerHTML = "";
+            const fragment = document.createDocumentFragment();
             posts.slice(0, 4).forEach(post => {
                 const item = document.createElement("a");
                 item.className = "instagram-item reveal active";
                 item.href = post.url;
                 item.target = "_blank";
                 item.rel = "noopener noreferrer";
-                
-                const shortCaption = post.caption.length > 80 
-                    ? post.caption.substring(0, 77) + "..." 
-                    : post.caption;
-                
-                const fallbackImg = post.image_local.endsWith('.webp')
-                    ? post.image_local.replace(/\.webp$/, '.jpg')
-                    : post.image_local.replace(/\.jpg$/, '.webp');
-                
+
+                const caption = post.caption || "";
+                const shortCaption = caption.length > 80 ? caption.substring(0, 77) + "..." : caption;
+                const imgSrc = post.image_local || "";
+                const fallbackImg = imgSrc.endsWith(".webp")
+                    ? imgSrc.replace(/\.webp$/, ".jpg")
+                    : imgSrc.replace(/\.jpg$/, ".webp");
+
                 item.innerHTML = `
-                    <img src="${post.image_local}" alt="Instagram Post" loading="lazy" width="300" height="300" onerror="if(this.src!=='${fallbackImg}'){this.src='${fallbackImg}';}">
+                    <img src="${Core.escapeHtml(imgSrc)}" alt="Instagram Post" loading="lazy" width="300" height="300" onerror="this.onerror=null; this.src='${Core.escapeHtml(fallbackImg)}';">
                     <div class="instagram-overlay">
                         <div class="instagram-overlay-icon">
                             <i data-lucide="instagram" style="width: 24px; height: 24px;"></i>
                         </div>
-                        <p class="instagram-overlay-caption">${escapeHtml(shortCaption)}</p>
+                        <p class="instagram-overlay-caption">${Core.escapeHtml(shortCaption)}</p>
                         <div class="instagram-overlay-likes">
                             <i data-lucide="heart" style="width: 14px; height: 14px; fill: currentColor;"></i>
-                            <span>${post.likes || 0}</span>
+                            <span>${Number(post.likes) || 0}</span>
                         </div>
                     </div>
                 `;
-                instagramGrid.appendChild(item);
+                fragment.appendChild(item);
             });
-            
-            lucide.createIcons();
-            
+            instagramGrid.appendChild(fragment);
+            Core.refreshIcons();
         } catch (error) {
             console.error("Error loading Instagram feed:", error);
             instagramGrid.innerHTML = '<div class="instagram-placeholder">Follow us @daorae_jb on Instagram to see our posts!</div>';
         }
     }
 
-    function escapeHtml(unsafe) {
-        return unsafe
-             .replace(/&/g, "&amp;")
-             .replace(/</g, "&lt;")
-             .replace(/>/g, "&gt;")
-             .replace(/"/g, "&quot;")
-             .replace(/'/g, "&#039;");
-    }
-    
     loadInstagramFeed();
 });
-
-

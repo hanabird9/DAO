@@ -52,6 +52,9 @@
                 <button class="nav-item" data-tab="tab-gallery">
                     <i data-lucide="image"></i> <span>Gallery Manager</span>
                 </button>
+                <button class="nav-item" data-tab="tab-versions">
+                    <i data-lucide="layers"></i> <span>Website Version</span>
+                </button>
             </nav>
             
             <div class="sidebar-footer">
@@ -77,8 +80,9 @@
                         <p class="current-date" id="current-date-str"></p>
                     </div>
                 </div>
-                <div class="header-actions">
-                    <a href="index.html" target="_blank" class="btn btn-outline">
+                <div class="header-actions" style="display:flex; align-items:center; gap:10px;">
+                    <span id="admin-active-version-pill" class="version-pill">v1.2</span>
+                    <a id="live-website-link" href="index.html" target="_blank" class="btn btn-outline">
                         <i data-lucide="external-link"></i> Live Website
                     </a>
                 </div>
@@ -248,13 +252,87 @@
                     </div>
                 </div>
             </section>
+
+            <!-- ==========================================
+                 TAB: WEBSITE VERSION SWITCHER
+                 ========================================== -->
+            <section id="tab-versions" class="tab-panel">
+                <div class="panel-card" style="margin-bottom: 24px;">
+                    <div class="card-header flex-header">
+                        <div>
+                            <h2>Frontend Version Control</h2>
+                            <p style="color: var(--color-text-muted); font-size: 0.85rem; margin-top: 4px;">
+                                Switch between the classic <strong>Version 1.0</strong> and the redesigned <strong>Version 1.2</strong> frontend.
+                            </p>
+                        </div>
+                        <span id="version-sync-status" class="version-sync-badge">Checking sync...</span>
+                    </div>
+
+                    <div class="version-cards-grid">
+                        <div class="version-card" data-version-card="1.0">
+                            <div class="version-card-top">
+                                <div>
+                                    <span class="version-tag">v1.0 · Classic</span>
+                                    <h3>Hanji Light Theme</h3>
+                                </div>
+                                <span class="version-active-badge" id="badge-v10" style="display:none;">Active</span>
+                            </div>
+                            <p class="version-card-desc">
+                                Preserves the original Daorae Bukit Indah design with warm cream paper tones, crimson accents, and classic section layout.
+                            </p>
+                            <div class="version-card-actions">
+                                <a href="v1.html?preview=1" target="_blank" class="btn btn-outline">
+                                    <i data-lucide="eye"></i> Preview v1.0
+                                </a>
+                                <button type="button" class="btn btn-primary" id="btn-activate-v10">
+                                    <i data-lucide="check-circle"></i> Activate v1.0
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="version-card" data-version-card="1.2">
+                            <div class="version-card-top">
+                                <div>
+                                    <span class="version-tag version-tag-new">v1.2 · Redesign</span>
+                                    <h3>Charcoal &amp; Brass Editorial</h3>
+                                </div>
+                                <span class="version-active-badge" id="badge-v12" style="display:none;">Active</span>
+                            </div>
+                            <p class="version-card-desc">
+                                Complete frontend redesign with dark charcoal &amp; brass aesthetic, trilingual menu search, live opening-hours badge, and gallery lightbox.
+                            </p>
+                            <div class="version-card-actions">
+                                <a href="index.html?preview=1" target="_blank" class="btn btn-outline">
+                                    <i data-lucide="eye"></i> Preview v1.2
+                                </a>
+                                <button type="button" class="btn btn-primary" id="btn-activate-v12">
+                                    <i data-lucide="check-circle"></i> Activate v1.2
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div id="supabase-version-hint" class="version-sql-hint" style="display:none;">
+                        <strong>Note:</strong> Saved in this browser's <code>localStorage</code>. To sync version switching globally across all visitors via Supabase, run this SQL once in your Supabase SQL Editor:
+                        <pre>CREATE TABLE IF NOT EXISTS site_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TIMESTAMPTZ DEFAULT now()
+);
+ALTER TABLE site_settings ENABLE ROW LEVEL SECURITY;
+CREATE POLICY "Public read" ON site_settings FOR SELECT USING (true);
+CREATE POLICY "Public upsert" ON site_settings FOR ALL USING (true) WITH CHECK (true);</pre>
+                    </div>
+                </div>
+            </section>
         </main>
     </div>
 
     <!-- Supabase Integration -->
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="config.js?v=1.0.1"></script>
+    <script src="core.js?v=1.0.0"></script>
     <!-- Script Block -->
-    <script src="admin.js?v=1.0.2"></script>
+    <script src="admin.js?v=1.0.3"></script>
 </body>
 </html>
